@@ -1,0 +1,948 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>SCORCHED</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    background: #0a0a0a;
+    display: flex; justify-content: center; align-items: center;
+    height: 100vh; overflow: hidden;
+    font-family: 'Press Start 2P', monospace;
+    touch-action: none;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+    overscroll-behavior: none;
+    position: fixed;
+    width: 100%;
+  }
+  #wrapper {
+    position: relative;
+    border: 3px solid #1a3a1a;
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 0 40px rgba(0,255,65,0.15), inset 0 0 80px rgba(0,0,0,0.5);
+    max-width: 100vw;
+    max-height: 100vh;
+  }
+  canvas { display: block; width: 100%; height: auto; }
+  /* Touch controls overlay */
+  #touch-controls {
+    display: none;
+    position: fixed;
+    bottom: 0; left: 0; right: 0;
+    background: rgba(0,0,0,0.75);
+    padding: 8px 6px 12px;
+    z-index: 20;
+    gap: 6px;
+    flex-direction: column;
+    align-items: center;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    border-top: 2px solid rgba(0,255,34,0.3);
+  }
+  #touch-controls.visible { display: flex; }
+  .touch-row {
+    display: flex; gap: 6px; align-items: center; justify-content: center; width: 100%;
+  }
+  .touch-btn {
+    min-width: 48px; min-height: 48px;
+    border: 2px solid #0f2; border-radius: 8px;
+    background: rgba(0,255,34,0.1);
+    color: #0f2; font-family: 'Press Start 2P', monospace;
+    font-size: 11px; display: flex; align-items: center; justify-content: center;
+    cursor: pointer; -webkit-tap-highlight-color: transparent;
+    padding: 4px 8px;
+  }
+  .touch-btn:active, .touch-btn.active { background: rgba(0,255,34,0.35); }
+  .touch-btn.fire-btn {
+    min-width: 70px; min-height: 52px;
+    background: rgba(255,60,0,0.25); border-color: #f60;
+    color: #f80; font-size: 13px; font-weight: bold;
+  }
+  .touch-btn.fire-btn:active { background: rgba(255,60,0,0.5); }
+  .touch-btn.ammo-btn { font-size: 8px; flex: 1; max-width: 90px; }
+  .touch-btn.ammo-btn.selected { background: rgba(0,255,34,0.3); border-color: #fff; color: #fff; }
+  .touch-btn.ammo-btn.empty { opacity: 0.3; }
+  /* CRT overlay */
+  #wrapper::before {
+    content: '';
+    position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      rgba(0,0,0,0.12) 0px,
+      rgba(0,0,0,0.12) 1px,
+      transparent 1px,
+      transparent 3px
+    );
+    pointer-events: none; z-index: 10;
+  }
+  #wrapper::after {
+    content: '';
+    position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+    background: radial-gradient(ellipse at center, transparent 60%, rgba(0,0,0,0.4) 100%);
+    pointer-events: none; z-index: 11;
+  }
+</style>
+</head>
+<body>
+<div id="wrapper">
+  <canvas id="game"></canvas>
+</div>
+<div id="touch-controls">
+  <div class="touch-row" id="ammo-row">
+    <button class="touch-btn ammo-btn selected" data-ammo="0">1:STD</button>
+    <button class="touch-btn ammo-btn" data-ammo="1">2:BIG</button>
+    <button class="touch-btn ammo-btn" data-ammo="2">3:SPR</button>
+    <button class="touch-btn ammo-btn" data-ammo="3">4:DIG</button>
+  </div>
+  <div class="touch-row">
+    <button class="touch-btn" data-action="left">◀ ANG</button>
+    <button class="touch-btn" data-action="right">ANG ▶</button>
+    <button class="touch-btn" data-action="up">▲ PWR</button>
+    <button class="touch-btn" data-action="down">▼ PWR</button>
+    <button class="touch-btn fire-btn" data-action="fire">🔥FIRE</button>
+  </div>
+</div>
+<script>
+(() => {
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = 960, H = 600;
+canvas.width = W; canvas.height = H;
+
+// Colors
+const C = {
+  bg: '#0a0e0a',
+  terrain: '#0f2',
+  terrainDark: '#0a1',
+  sky: '#020a02',
+  p1: '#ff6a00', p1Dark: '#aa4400',
+  p2: '#00aaff', p2Dark: '#0066aa',
+  text: '#0f2',
+  textDim: '#0a1',
+  explosion: '#ff4',
+  hud: '#0f2',
+  barrel: '#ddd',
+  wind: '#ff0',
+};
+
+// Ammo types
+const AMMO = [
+  { name: 'STANDARD', key: '1', radius: 25, damage: 25, count: 99, color: '#fff', spread: 0 },
+  { name: 'BIG BOMB', key: '2', radius: 50, damage: 45, count: 3, color: '#f80', spread: 0 },
+  { name: 'SPREAD',   key: '3', radius: 20, damage: 18, count: 3, color: '#0ff', spread: 3 },
+  { name: 'DIGGER',   key: '4', radius: 12, damage: 10, count: 3, color: '#f0f', spread: 0, digger: true },
+];
+
+// Game state
+let terrain = []; // heightmap, terrain[x] = ground y (from top)
+let wind = 0;
+let players = [];
+let currentPlayer = 0;
+let projectiles = [];
+let explosions = [];
+let particles = [];
+let state = 'title'; // title, aiming, firing, exploding, gameover
+let turnMsg = '';
+let turnMsgTimer = 0;
+let shakeX = 0, shakeY = 0, shakeT = 0;
+let titleBlink = 0;
+
+function generateTerrain() {
+  terrain = new Array(W);
+  // Midpoint displacement
+  const points = [];
+  const segs = 8;
+  for (let i = 0; i <= segs; i++) {
+    points.push(H * (0.35 + Math.random() * 0.3));
+  }
+  // Force edges higher for tank placement
+  points[0] = H * (0.4 + Math.random() * 0.15);
+  points[1] = H * (0.35 + Math.random() * 0.2);
+  points[segs-1] = H * (0.35 + Math.random() * 0.2);
+  points[segs] = H * (0.4 + Math.random() * 0.15);
+
+  for (let x = 0; x < W; x++) {
+    const t = x / W * segs;
+    const i = Math.floor(t);
+    const f = t - i;
+    const a = points[Math.min(i, segs)];
+    const b = points[Math.min(i + 1, segs)];
+    // Smooth interp
+    const sf = f * f * (3 - 2 * f);
+    terrain[x] = a + (b - a) * sf;
+  }
+  // Add noise
+  for (let x = 0; x < W; x++) {
+    terrain[x] += Math.sin(x * 0.05) * 15 + Math.sin(x * 0.12) * 8 + Math.sin(x * 0.3) * 3;
+    terrain[x] = Math.max(80, Math.min(H - 20, terrain[x]));
+  }
+}
+
+function flattenAt(x, width) {
+  const cx = Math.round(x);
+  const half = Math.floor(width / 2);
+  let avg = 0, cnt = 0;
+  for (let i = cx - half; i <= cx + half; i++) {
+    if (i >= 0 && i < W) { avg += terrain[i]; cnt++; }
+  }
+  avg /= cnt;
+  for (let i = cx - half; i <= cx + half; i++) {
+    if (i >= 0 && i < W) terrain[i] = avg;
+  }
+}
+
+function initPlayers() {
+  const p1x = 60 + Math.random() * 100;
+  const p2x = W - 60 - Math.random() * 100;
+  flattenAt(p1x, 30);
+  flattenAt(p2x, 30);
+  players = [
+    { x: p1x, y: terrain[Math.round(p1x)], angle: -Math.PI/4, power: 50, hp: 100, maxHp: 100,
+      ammo: AMMO.map(a => ({...a, remaining: a.count})), selectedAmmo: 0, name: 'P1', color: C.p1, colorDark: C.p1Dark, dir: 1 },
+    { x: p2x, y: terrain[Math.round(p2x)], angle: -3*Math.PI/4, power: 50, hp: 100, maxHp: 100,
+      ammo: AMMO.map(a => ({...a, remaining: a.count})), selectedAmmo: 0, name: 'P2', color: C.p2, colorDark: C.p2Dark, dir: -1 },
+  ];
+}
+
+function newRound() {
+  generateTerrain();
+  initPlayers();
+  wind = (Math.random() - 0.5) * 0.15;
+  currentPlayer = 0;
+  projectiles = [];
+  explosions = [];
+  particles = [];
+  state = 'aiming';
+  showTurnMsg(`PLAYER 1 - FIRE!`);
+}
+
+function showTurnMsg(msg) {
+  turnMsg = msg;
+  turnMsgTimer = 120;
+}
+
+// Input
+const keys = {};
+document.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if (state === 'title' && e.key === ' ') { newRound(); return; }
+  if (state === 'gameover' && e.key === ' ') { newRound(); return; }
+  if (state === 'aiming') {
+    const p = players[currentPlayer];
+    if (e.key >= '1' && e.key <= '4') {
+      p.selectedAmmo = parseInt(e.key) - 1;
+    }
+    if (e.key === ' ') fire();
+  }
+});
+document.addEventListener('keyup', e => { keys[e.key] = false; });
+
+function fire() {
+  const p = players[currentPlayer];
+  const ammo = p.ammo[p.selectedAmmo];
+  if (ammo.remaining <= 0) return;
+  ammo.remaining--;
+  state = 'firing';
+
+  const barrelLen = 20;
+  const bx = p.x + Math.cos(p.angle) * barrelLen;
+  const by = p.y - 12 + Math.sin(p.angle) * barrelLen;
+  const speed = p.power * 0.12;
+
+  if (ammo.spread > 0) {
+    for (let i = 0; i < ammo.spread; i++) {
+      const aOff = (i - 1) * 0.12;
+      projectiles.push({
+        x: bx, y: by,
+        vx: Math.cos(p.angle + aOff) * speed,
+        vy: Math.sin(p.angle + aOff) * speed,
+        radius: ammo.radius, damage: ammo.damage, color: ammo.color,
+        digger: ammo.digger || false, trail: [],
+        owner: currentPlayer
+      });
+    }
+  } else {
+    projectiles.push({
+      x: bx, y: by,
+      vx: Math.cos(p.angle) * speed,
+      vy: Math.sin(p.angle) * speed,
+      radius: ammo.radius, damage: ammo.damage, color: ammo.color,
+      digger: ammo.digger || false, trail: [],
+      owner: currentPlayer
+    });
+  }
+}
+
+function blastTerrain(cx, cy, r) {
+  for (let x = Math.max(0, Math.floor(cx - r)); x < Math.min(W, Math.ceil(cx + r)); x++) {
+    const dx = x - cx;
+    const maxDy = Math.sqrt(r * r - dx * dx);
+    const blastTop = cy - maxDy;
+    const blastBot = cy + maxDy;
+    // If blast intersects terrain at x
+    if (blastBot > terrain[x]) {
+      if (blastTop > terrain[x]) {
+        // Blast is entirely below surface - carve a tunnel (digger)
+        // Push terrain down where blast overlaps
+        // Actually for simplicity, lower terrain to blast bottom
+        terrain[x] = Math.min(H + 10, blastBot);
+      } else {
+        // Blast straddles surface - remove down to blast bottom
+        terrain[x] = Math.min(H + 10, blastBot);
+      }
+    }
+  }
+}
+
+function spawnExplosion(x, y, r, color) {
+  explosions.push({ x, y, r: 0, maxR: r, color, t: 0 });
+  shakeT = 15;
+  // Particles
+  for (let i = 0; i < 20 + r; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = Math.random() * 4 + 1;
+    particles.push({
+      x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 2,
+      life: 30 + Math.random() * 30,
+      color: Math.random() > 0.5 ? '#ff4' : (Math.random() > 0.5 ? '#f80' : '#f00'),
+      size: 1 + Math.random() * 2
+    });
+  }
+  // Terrain debris
+  for (let i = 0; i < 15; i++) {
+    const a = -Math.PI * Math.random();
+    const sp = Math.random() * 3 + 2;
+    particles.push({
+      x: x + (Math.random()-0.5)*r, y,
+      vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 3,
+      life: 40 + Math.random() * 40,
+      color: C.terrain, size: 1 + Math.random() * 2, gravity: true
+    });
+  }
+}
+
+function damagePlayer(p, cx, cy, r, damage) {
+  const dx = p.x - cx;
+  const dy = (p.y - 8) - cy;
+  const dist = Math.sqrt(dx*dx + dy*dy);
+  if (dist < r + 15) {
+    const factor = Math.max(0, 1 - dist / (r + 15));
+    p.hp -= Math.round(damage * factor);
+    if (p.hp < 0) p.hp = 0;
+  }
+}
+
+function settlePlayer(p) {
+  const px = Math.round(p.x);
+  if (px >= 0 && px < W) {
+    p.y = terrain[px];
+  }
+  // Fall off map
+  if (p.y > H + 50) p.hp = 0;
+}
+
+function nextTurn() {
+  currentPlayer = 1 - currentPlayer;
+  // Check for win
+  if (players[0].hp <= 0 || players[1].hp <= 0) {
+    state = 'gameover';
+    return;
+  }
+  // Settle tanks on terrain
+  players.forEach(settlePlayer);
+  state = 'aiming';
+  showTurnMsg(`PLAYER ${currentPlayer + 1} - FIRE!`);
+  // New wind
+  wind += (Math.random() - 0.5) * 0.06;
+  wind = Math.max(-0.2, Math.min(0.2, wind));
+}
+
+let handleInput = function() {
+  if (state !== 'aiming') return;
+  const p = players[currentPlayer];
+  const angleSpeed = 0.025;
+  const powerSpeed = 0.8;
+
+  if (keys['ArrowLeft'] || keys['a'] || keys['A']) p.angle -= angleSpeed;
+  if (keys['ArrowRight'] || keys['d'] || keys['D']) p.angle += angleSpeed;
+  if (keys['ArrowUp'] || keys['w'] || keys['W']) p.power = Math.min(100, p.power + powerSpeed);
+  if (keys['ArrowDown'] || keys['s'] || keys['S']) p.power = Math.max(5, p.power - powerSpeed);
+
+  // Clamp angle
+  p.angle = Math.max(-Math.PI, Math.min(0, p.angle));
+};
+
+function update() {
+  handleInput();
+  titleBlink++;
+  if (turnMsgTimer > 0) turnMsgTimer--;
+  if (shakeT > 0) {
+    shakeT--;
+    shakeX = (Math.random() - 0.5) * shakeT * 0.8;
+    shakeY = (Math.random() - 0.5) * shakeT * 0.8;
+  } else { shakeX = 0; shakeY = 0; }
+
+  // Update projectiles
+  if (state === 'firing') {
+    let allDone = true;
+    for (let i = projectiles.length - 1; i >= 0; i--) {
+      const pr = projectiles[i];
+      pr.trail.push({x: pr.x, y: pr.y});
+      if (pr.trail.length > 20) pr.trail.shift();
+
+      pr.vy += 0.12; // gravity
+      pr.vx += wind;
+      pr.x += pr.vx;
+      pr.y += pr.vy;
+
+      // Check terrain collision
+      const px = Math.round(pr.x);
+      let hit = false;
+      if (px >= 0 && px < W && pr.y >= terrain[px]) {
+        hit = true;
+      }
+      // Off screen
+      if (pr.x < -50 || pr.x > W + 50 || pr.y > H + 50) {
+        projectiles.splice(i, 1);
+        continue;
+      }
+      if (hit) {
+        if (pr.digger) {
+          // Digger: keep going, carve small tunnel
+          blastTerrain(pr.x, pr.y, pr.radius);
+          spawnExplosion(pr.x, pr.y, pr.radius, pr.color);
+          players.forEach(p => damagePlayer(p, pr.x, pr.y, pr.radius, pr.damage));
+          // Digger burrows 3 times
+          pr._digs = (pr._digs || 0) + 1;
+          if (pr._digs >= 5) {
+            projectiles.splice(i, 1);
+          } else {
+            // Continue through terrain
+            pr.y = terrain[px] - 2;
+            pr.vy = Math.abs(pr.vy) * 0.7;
+            pr.vx *= 0.5;
+          }
+        } else {
+          blastTerrain(pr.x, pr.y, pr.radius);
+          spawnExplosion(pr.x, pr.y, pr.radius, pr.color);
+          players.forEach(p => damagePlayer(p, pr.x, pr.y, pr.radius, pr.damage));
+          projectiles.splice(i, 1);
+        }
+        continue;
+      }
+      allDone = false;
+    }
+    if (projectiles.length === 0) {
+      // Wait for explosions to finish
+      state = 'exploding';
+    }
+  }
+
+  // Explosions
+  if (state === 'exploding') {
+    let done = true;
+    explosions.forEach(e => {
+      e.t++;
+      e.r = e.maxR * Math.min(1, e.t / 8);
+      if (e.t < 30) done = false;
+    });
+    if (done) {
+      explosions = [];
+      nextTurn();
+    }
+  }
+
+  // Particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    if (p.gravity) p.vy += 0.1;
+    p.vx *= 0.98;
+    p.life--;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+function drawTerrain() {
+  // Draw filled terrain
+  ctx.beginPath();
+  ctx.moveTo(0, H);
+  for (let x = 0; x < W; x++) {
+    ctx.lineTo(x, terrain[x]);
+  }
+  ctx.lineTo(W, H);
+  ctx.closePath();
+
+  // Gradient fill
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, '#0f2');
+  grad.addColorStop(0.5, '#0a1');
+  grad.addColorStop(1, '#041');
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Surface highlight
+  ctx.beginPath();
+  for (let x = 0; x < W; x++) {
+    if (x === 0) ctx.moveTo(x, terrain[x]);
+    else ctx.lineTo(x, terrain[x]);
+  }
+  ctx.strokeStyle = '#2f4';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Subtle grid lines on terrain
+  ctx.globalAlpha = 0.1;
+  for (let y = 100; y < H; y += 30) {
+    ctx.beginPath();
+    for (let x = 0; x < W; x++) {
+      if (terrain[x] < y) continue;
+      if (x === 0 || terrain[x-1] >= y) ctx.moveTo(x, y);
+      ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = '#0f2';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawTank(p, idx) {
+  const x = Math.round(p.x);
+  const y = Math.round(p.y);
+
+  // Tank body
+  ctx.fillStyle = p.colorDark;
+  ctx.fillRect(x - 12, y - 8, 24, 8);
+  ctx.fillStyle = p.color;
+  ctx.fillRect(x - 10, y - 12, 20, 8);
+
+  // Turret dome
+  ctx.beginPath();
+  ctx.arc(x, y - 12, 6, Math.PI, 0);
+  ctx.fillStyle = p.color;
+  ctx.fill();
+
+  // Barrel
+  const barrelLen = 20;
+  ctx.beginPath();
+  ctx.moveTo(x, y - 12);
+  ctx.lineTo(x + Math.cos(p.angle) * barrelLen, y - 12 + Math.sin(p.angle) * barrelLen);
+  ctx.strokeStyle = C.barrel;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.lineWidth = 1;
+
+  // Treads
+  ctx.fillStyle = '#333';
+  ctx.fillRect(x - 13, y - 2, 26, 4);
+  for (let i = 0; i < 5; i++) {
+    ctx.fillStyle = '#555';
+    ctx.fillRect(x - 12 + i * 5, y - 1, 3, 2);
+  }
+
+  // Name label
+  ctx.fillStyle = p.color;
+  ctx.font = '8px "Press Start 2P"';
+  ctx.textAlign = 'center';
+  ctx.fillText(p.name, x, y - 22);
+}
+
+function drawHUD() {
+  const p = players[currentPlayer];
+
+  // Top bar
+  ctx.fillStyle = 'rgba(0,0,0,0.7)';
+  ctx.fillRect(0, 0, W, 50);
+
+  // P1 health
+  drawHealthBar(10, 8, 150, 12, players[0]);
+  // P2 health
+  drawHealthBar(W - 160, 8, 150, 12, players[1]);
+
+  // Wind indicator
+  ctx.fillStyle = C.textDim;
+  ctx.font = '8px "Press Start 2P"';
+  ctx.textAlign = 'center';
+  ctx.fillText('WIND', W/2, 14);
+  // Wind arrow
+  const windW = wind * 500;
+  ctx.fillStyle = C.wind;
+  ctx.fillRect(W/2, 20, windW, 4);
+  if (Math.abs(windW) > 2) {
+    const dir = windW > 0 ? 1 : -1;
+    ctx.beginPath();
+    ctx.moveTo(W/2 + windW, 16);
+    ctx.lineTo(W/2 + windW, 28);
+    ctx.lineTo(W/2 + windW + dir * 6, 22);
+    ctx.fill();
+  }
+
+  // Current player info
+  if (state === 'aiming') {
+    // Angle + Power
+    ctx.fillStyle = p.color;
+    ctx.font = '8px "Press Start 2P"';
+    ctx.textAlign = 'left';
+    const angleDeg = Math.round(-p.angle * 180 / Math.PI);
+    ctx.fillText(`ANG:${angleDeg}°`, 10, 42);
+    ctx.fillText(`PWR:${Math.round(p.power)}`, 130, 42);
+
+    // Power bar
+    ctx.fillStyle = '#333';
+    ctx.fillRect(220, 34, 100, 10);
+    ctx.fillStyle = p.power > 75 ? '#f00' : p.power > 50 ? '#ff0' : '#0f2';
+    ctx.fillRect(220, 34, p.power, 10);
+    ctx.strokeStyle = '#555';
+    ctx.strokeRect(220, 34, 100, 10);
+
+    // Ammo selection
+    ctx.textAlign = 'right';
+    for (let i = 0; i < p.ammo.length; i++) {
+      const a = p.ammo[i];
+      const selected = i === p.selectedAmmo;
+      ctx.fillStyle = selected ? '#fff' : (a.remaining > 0 ? C.textDim : '#333');
+      const tx = W - 10;
+      const ty = 42;
+      if (i === 0) ctx.textAlign = 'right';
+    }
+
+    // Ammo bar at bottom
+    ctx.fillStyle = 'rgba(0,0,0,0.7)';
+    ctx.fillRect(0, H - 35, W, 35);
+    ctx.textAlign = 'center';
+    for (let i = 0; i < p.ammo.length; i++) {
+      const a = p.ammo[i];
+      const sel = i === p.selectedAmmo;
+      const bx = W/2 - 200 + i * 110;
+      if (sel) {
+        ctx.fillStyle = p.color;
+        ctx.fillRect(bx - 5, H - 33, 105, 30);
+      }
+      ctx.fillStyle = sel ? '#000' : (a.remaining > 0 ? '#0f2' : '#333');
+      ctx.font = '7px "Press Start 2P"';
+      ctx.fillText(`${a.key}:${a.name}`, bx + 47, H - 18);
+      ctx.fillText(a.remaining === 99 ? '∞' : `x${a.remaining}`, bx + 47, H - 7);
+    }
+
+    // Aiming line (dotted trajectory preview)
+    ctx.setLineDash([3, 6]);
+    ctx.beginPath();
+    const barrelLen = 20;
+    let px = p.x + Math.cos(p.angle) * barrelLen;
+    let py = p.y - 12 + Math.sin(p.angle) * barrelLen;
+    let vx = Math.cos(p.angle) * p.power * 0.12;
+    let vy = Math.sin(p.angle) * p.power * 0.12;
+    ctx.moveTo(px, py);
+    for (let t = 0; t < 15; t++) {
+      px += vx; py += vy;
+      vy += 0.12;
+      vx += wind;
+      ctx.lineTo(px, py);
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+}
+
+function drawHealthBar(x, y, w, h, p) {
+  ctx.fillStyle = '#111';
+  ctx.fillRect(x, y, w, h);
+  const pct = p.hp / p.maxHp;
+  ctx.fillStyle = pct > 0.5 ? p.color : pct > 0.25 ? '#ff0' : '#f00';
+  ctx.fillRect(x + 1, y + 1, (w - 2) * pct, h - 2);
+  ctx.strokeStyle = p.color;
+  ctx.strokeRect(x, y, w, h);
+  ctx.fillStyle = '#fff';
+  ctx.font = '7px "Press Start 2P"';
+  ctx.textAlign = 'left';
+  ctx.fillText(`${p.name} ${p.hp}%`, x + 4, y + h - 3);
+}
+
+function drawProjectiles() {
+  projectiles.forEach(pr => {
+    // Trail
+    for (let i = 0; i < pr.trail.length; i++) {
+      const a = i / pr.trail.length;
+      ctx.globalAlpha = a * 0.5;
+      ctx.fillStyle = pr.color;
+      ctx.beginPath();
+      ctx.arc(pr.trail[i].x, pr.trail[i].y, 2 * a, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    // Projectile
+    ctx.fillStyle = pr.color;
+    ctx.beginPath();
+    ctx.arc(pr.x, pr.y, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(pr.x, pr.y, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+function drawExplosions() {
+  explosions.forEach(e => {
+    const alpha = 1 - e.t / 30;
+    if (alpha <= 0) return;
+    // Outer glow
+    const grad = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, e.r);
+    grad.addColorStop(0, `rgba(255,255,200,${alpha})`);
+    grad.addColorStop(0.3, `rgba(255,150,0,${alpha * 0.8})`);
+    grad.addColorStop(0.7, `rgba(255,50,0,${alpha * 0.4})`);
+    grad.addColorStop(1, `rgba(100,0,0,0)`);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+function drawParticles() {
+  particles.forEach(p => {
+    const a = p.life / 60;
+    ctx.globalAlpha = Math.min(1, a);
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x, p.y, p.size, p.size);
+  });
+  ctx.globalAlpha = 1;
+}
+
+function drawStars() {
+  // Seed-based stars
+  ctx.fillStyle = '#0f2';
+  for (let i = 0; i < 60; i++) {
+    const sx = (i * 137.5) % W;
+    const sy = (i * 73.1) % (H * 0.3);
+    const blink = Math.sin(titleBlink * 0.02 + i) * 0.5 + 0.5;
+    ctx.globalAlpha = blink * 0.6;
+    ctx.fillRect(sx, sy, 1, 1);
+  }
+  ctx.globalAlpha = 1;
+}
+
+let drawTitle = function() {
+  ctx.fillStyle = C.sky;
+  ctx.fillRect(0, 0, W, H);
+  drawStars();
+
+  // Title
+  ctx.fillStyle = C.text;
+  ctx.font = '32px "Press Start 2P"';
+  ctx.textAlign = 'center';
+  ctx.fillText('SCORCHED', W/2, H/2 - 60);
+
+  ctx.fillStyle = C.textDim;
+  ctx.font = '10px "Press Start 2P"';
+  ctx.fillText('A HOT-SEAT ARTILLERY GAME', W/2, H/2 - 30);
+
+  // Controls
+  ctx.font = '8px "Press Start 2P"';
+  ctx.fillStyle = '#0a1';
+  const lines = [
+    'A/D or ←/→ : ADJUST ANGLE',
+    'W/S or ↑/↓ : ADJUST POWER',
+    'SPACE : FIRE',
+    '1-4 : SELECT AMMO',
+  ];
+  lines.forEach((l, i) => ctx.fillText(l, W/2, H/2 + 20 + i * 18));
+
+  // Blink
+  if (Math.floor(titleBlink / 30) % 2 === 0) {
+    ctx.fillStyle = C.text;
+    ctx.font = '10px "Press Start 2P"';
+    ctx.fillText('PRESS SPACE TO START', W/2, H/2 + 110);
+  }
+};
+
+let drawGameOver = function() {
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(0, 0, W, H);
+
+  const winner = players[0].hp > 0 ? players[0] : players[1];
+  ctx.fillStyle = winner.color;
+  ctx.font = '24px "Press Start 2P"';
+  ctx.textAlign = 'center';
+  ctx.fillText(`${winner.name} WINS!`, W/2, H/2 - 20);
+
+  if (Math.floor(titleBlink / 30) % 2 === 0) {
+    ctx.fillStyle = C.text;
+    ctx.font = '10px "Press Start 2P"';
+    ctx.fillText('PRESS SPACE FOR NEW ROUND', W/2, H/2 + 30);
+  }
+};
+
+function draw() {
+  ctx.save();
+  ctx.translate(shakeX, shakeY);
+
+  if (state === 'title') {
+    drawTitle();
+    ctx.restore();
+    return;
+  }
+
+  // Sky
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, H);
+  skyGrad.addColorStop(0, '#010501');
+  skyGrad.addColorStop(1, '#021a02');
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, W, H);
+
+  drawStars();
+  drawTerrain();
+  players.forEach(drawTank);
+  drawProjectiles();
+  drawExplosions();
+  drawParticles();
+  drawHUD();
+
+  // Turn message
+  if (turnMsgTimer > 0) {
+    const a = Math.min(1, turnMsgTimer / 30);
+    ctx.globalAlpha = a;
+    ctx.fillStyle = players[currentPlayer].color;
+    ctx.font = '16px "Press Start 2P"';
+    ctx.textAlign = 'center';
+    ctx.fillText(turnMsg, W/2, H/2 - 40);
+    ctx.globalAlpha = 1;
+  }
+
+  if (state === 'gameover') drawGameOver();
+
+  ctx.restore();
+}
+
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+loop();
+
+// === TOUCH CONTROLS ===
+const touchCtrl = document.getElementById('touch-controls');
+const ammoRow = document.getElementById('ammo-row');
+
+// Prevent all default touch behaviors on the page
+document.addEventListener('touchmove', e => e.preventDefault(), {passive: false});
+document.addEventListener('touchstart', e => {
+  // Allow touches on touch-controls buttons
+  if (!e.target.closest('#touch-controls')) e.preventDefault();
+}, {passive: false});
+
+// Detect touch device
+const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+
+// Show/hide touch controls based on game state
+function updateTouchUI() {
+  if (!isTouchDevice) return;
+  if (state === 'aiming') {
+    touchCtrl.classList.add('visible');
+    // Update ammo buttons
+    const p = players[currentPlayer];
+    ammoRow.querySelectorAll('.ammo-btn').forEach(btn => {
+      const idx = parseInt(btn.dataset.ammo);
+      btn.classList.toggle('selected', idx === p.selectedAmmo);
+      btn.classList.toggle('empty', p.ammo[idx].remaining <= 0);
+    });
+  } else {
+    touchCtrl.classList.remove('visible');
+  }
+}
+
+// Touch hold for angle/power
+const touchState = {};
+function touchAction(action, active) {
+  touchState[action] = active;
+}
+
+// Hook touch buttons
+document.querySelectorAll('.touch-btn[data-action]').forEach(btn => {
+  const action = btn.dataset.action;
+  if (action === 'fire') {
+    btn.addEventListener('touchstart', e => { e.preventDefault(); if (state === 'aiming') fire(); });
+  } else {
+    btn.addEventListener('touchstart', e => { e.preventDefault(); touchAction(action, true); });
+    btn.addEventListener('touchend', e => { e.preventDefault(); touchAction(action, false); });
+    btn.addEventListener('touchcancel', e => { touchAction(action, false); });
+  }
+});
+
+// Ammo selection
+ammoRow.querySelectorAll('.ammo-btn').forEach(btn => {
+  btn.addEventListener('touchstart', e => {
+    e.preventDefault();
+    if (state === 'aiming') {
+      players[currentPlayer].selectedAmmo = parseInt(btn.dataset.ammo);
+      updateTouchUI();
+    }
+  });
+});
+
+// Tap to start / restart on canvas
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  if (state === 'title') { newRound(); return; }
+  if (state === 'gameover') { newRound(); return; }
+});
+canvas.addEventListener('click', e => {
+  if (state === 'title') { newRound(); return; }
+  if (state === 'gameover') { newRound(); return; }
+});
+
+// Integrate touch input into handleInput
+const origHandleInput = handleInput;
+handleInput = function() {
+  origHandleInput();
+  if (state !== 'aiming') return;
+  const p = players[currentPlayer];
+  const angleSpeed = 0.025;
+  const powerSpeed = 0.8;
+  if (touchState.left) p.angle -= angleSpeed;
+  if (touchState.right) p.angle += angleSpeed;
+  if (touchState.up) p.power = Math.min(100, p.power + powerSpeed);
+  if (touchState.down) p.power = Math.max(5, p.power - powerSpeed);
+  p.angle = Math.max(-Math.PI, Math.min(0, p.angle));
+  updateTouchUI();
+};
+
+// Update title screen text for touch
+const origDrawTitle = drawTitle;
+drawTitle = function() {
+  origDrawTitle();
+  if (isTouchDevice && Math.floor(titleBlink / 30) % 2 === 0) {
+    ctx.fillStyle = C.text;
+    ctx.font = '10px "Press Start 2P"';
+    ctx.textAlign = 'center';
+    ctx.fillText('TAP TO START', W/2, H/2 + 130);
+  }
+};
+
+// Also override drawGameOver for tap hint
+const origDrawGameOver = drawGameOver;
+drawGameOver = function() {
+  origDrawGameOver();
+  if (isTouchDevice && Math.floor(titleBlink / 30) % 2 === 0) {
+    ctx.fillStyle = C.text;
+    ctx.font = '10px "Press Start 2P"';
+    ctx.textAlign = 'center';
+    ctx.fillText('TAP FOR NEW ROUND', W/2, H/2 + 50);
+  }
+};
+})();
+</script>
+</body>
+</html>
